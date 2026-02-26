@@ -1,11 +1,11 @@
-You previously conducted deep research and produced a report. Two other AI agents
-(using different AI providers) independently researched the SAME topic. You now have
-access to all three reports.
+You previously conducted deep research and produced a report. Other AI agents
+(using different AI providers) may have independently researched the SAME topic. You now have
+access to all available reports.
 
 ## Your Task
 
 1. **Read YOUR report** carefully — understand what you covered well and where you went shallow
-2. **Read the OTHER TWO reports with healthy skepticism** — look for:
+2. **Read the OTHER report(s) with healthy skepticism** — look for:
    - Ideas and angles they explored that you completely missed
    - Areas where they went deeper than you did
    - Claims that seem plausible but lack strong sourcing — verify these independently before accepting them

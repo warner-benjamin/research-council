@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Phase 2: Cross-pollination refinement — each agent reads all 3 reports and refines
+# Phase 2: Cross-pollination refinement — each agent reads other reports and refines
 #
 # Usage: run-refinement-phase.sh <research_id> <topic> <max_iters> \
-#          <claude_model> <codex_model> <codex_reasoning> <gemini_model>
+#          <claude_model> <codex_model> <codex_reasoning> <gemini_model> [providers]
 
 set -uo pipefail
 
@@ -17,6 +17,7 @@ CLAUDE_MODEL="$4"
 CODEX_MODEL="$5"
 CODEX_REASONING="$6"
 GEMINI_MODEL="$7"
+PROVIDERS="${8:-claude,codex,gemini}"
 
 WORKSPACE="${PROJECT_DIR}/research/${RESEARCH_ID}"
 
@@ -43,14 +44,34 @@ GEMINI_REFINED="${WORKSPACE}/gemini-refined.md"
 REFINEMENT_PROMPT="$(cat "${PLUGIN_ROOT}/prompts/refinement-system.md")"
 
 # Helper: build refinement prompt for a specific agent
+# Usage: build_refinement_prompt <own_report> <own_label> <output> [other_report other_label ...]
 build_refinement_prompt() {
   local OWN_REPORT="$1"
   local OWN_LABEL="$2"
-  local OTHER1="$3"
-  local OTHER1_LABEL="$4"
-  local OTHER2="$5"
-  local OTHER2_LABEL="$6"
-  local OUTPUT="$7"
+  local OUTPUT="$3"
+  shift 3
+
+  local FILES_SECTION="- Your original report (${OWN_LABEL}): ${OWN_REPORT}"
+  local HAS_OTHERS=false
+
+  while [ $# -ge 2 ]; do
+    local OTHER_REPORT="$1"
+    local OTHER_LABEL="$2"
+    shift 2
+    if [ -f "$OTHER_REPORT" ] && [ -s "$OTHER_REPORT" ]; then
+      FILES_SECTION="${FILES_SECTION}
+- Other report (${OTHER_LABEL}): ${OTHER_REPORT}"
+      HAS_OTHERS=true
+    fi
+  done
+
+  FILES_SECTION="${FILES_SECTION}
+- Write your REFINED report to: ${OUTPUT}"
+
+  local READ_INSTRUCTION="Read your report"
+  if [ "$HAS_OTHERS" = true ]; then
+    READ_INSTRUCTION="Read all reports"
+  fi
 
   echo "${REFINEMENT_PROMPT}
 
@@ -58,12 +79,9 @@ build_refinement_prompt() {
 ${TOPIC}
 
 ## Files
-- Your original report (${OWN_LABEL}): ${OWN_REPORT}
-- Other report (${OTHER1_LABEL}): ${OTHER1}
-- Other report (${OTHER2_LABEL}): ${OTHER2}
-- Write your REFINED report to: ${OUTPUT}
+${FILES_SECTION}
 
-Read all three reports, then write your refined report to ${OUTPUT}."
+${READ_INSTRUCTION}, then write your refined report to ${OUTPUT}."
 }
 
 # ── Launch Claude refinement ──────────────────────────────────────────────
@@ -87,7 +105,12 @@ if [ -f "$CLAUDE_REPORT" ] && [ -s "$CLAUDE_REPORT" ]; then
 }
 SETTINGS_EOF
 
-  CLAUDE_REFINE_PROMPT="$(build_refinement_prompt "$CLAUDE_REPORT" "Claude" "$CODEX_REPORT" "Codex" "$GEMINI_REPORT" "Gemini" "$CLAUDE_REFINED")"
+  # Build other-reports args for Claude
+  CLAUDE_OTHER_ARGS=()
+  [[ "$PROVIDERS" == *codex* ]] && CLAUDE_OTHER_ARGS+=("$CODEX_REPORT" "Codex")
+  [[ "$PROVIDERS" == *gemini* ]] && CLAUDE_OTHER_ARGS+=("$GEMINI_REPORT" "Gemini")
+
+  CLAUDE_REFINE_PROMPT="$(build_refinement_prompt "$CLAUDE_REPORT" "Claude" "$CLAUDE_REFINED" "${CLAUDE_OTHER_ARGS[@]}")"
 
   log "Phase 2: Launching Claude refinement agent"
 
@@ -109,11 +132,14 @@ else
   CLAUDE_PID=""
 fi
 
-# ── Launch Codex refinement ───────────────────────────────────────────────
-if [ -f "$CODEX_REPORT" ] && [ -s "$CODEX_REPORT" ]; then
-  # For Codex, we build a combined prompt that includes the refinement instructions
-  # and tells it to read all reports
-  CODEX_REFINE_PROMPT="$(build_refinement_prompt "$CODEX_REPORT" "Codex" "$CLAUDE_REPORT" "Claude" "$GEMINI_REPORT" "Gemini" "$CODEX_REFINED")"
+# ── Launch Codex refinement (if enabled) ──────────────────────────────────
+CODEX_PID=""
+if [[ "$PROVIDERS" == *codex* ]] && [ -f "$CODEX_REPORT" ] && [ -s "$CODEX_REPORT" ]; then
+  # Build other-reports args for Codex
+  CODEX_OTHER_ARGS=("$CLAUDE_REPORT" "Claude")
+  [[ "$PROVIDERS" == *gemini* ]] && CODEX_OTHER_ARGS+=("$GEMINI_REPORT" "Gemini")
+
+  CODEX_REFINE_PROMPT="$(build_refinement_prompt "$CODEX_REPORT" "Codex" "$CODEX_REFINED" "${CODEX_OTHER_ARGS[@]}")"
 
   log "Phase 2: Launching Codex refinement agent"
 
@@ -129,26 +155,26 @@ if [ -f "$CODEX_REPORT" ] && [ -s "$CODEX_REPORT" ]; then
     log "Phase 2: Codex refinement finished (exit $?)"
   ) &
   CODEX_PID=$!
-else
+elif [[ "$PROVIDERS" == *codex* ]]; then
   log "Phase 2: Skipping Codex refinement (no Phase 1 report)"
-  CODEX_PID=""
 fi
 
-# ── Launch Gemini refinement ──────────────────────────────────────────────
-if [ -f "$GEMINI_REPORT" ] && [ -s "$GEMINI_REPORT" ]; then
+# ── Launch Gemini refinement (if enabled) ─────────────────────────────────
+GEMINI_PID=""
+if [[ "$PROVIDERS" == *gemini* ]] && [ -f "$GEMINI_REPORT" ] && [ -s "$GEMINI_REPORT" ]; then
   GEMINI_STATE="${WORKSPACE}/gemini-refine-state.txt"
-  GEMINI_WORKSPACE="${WORKSPACE}/gemini-refine-workspace"
+  GEMINI_REFINE_WORKSPACE="${WORKSPACE}/gemini-refine-workspace"
   GEMINI_LOCAL_REFINED="refined-report.md"
 
   echo "1" > "$GEMINI_STATE"
-  mkdir -p "${GEMINI_WORKSPACE}/.gemini"
+  mkdir -p "${GEMINI_REFINE_WORKSPACE}/.gemini"
 
   # Copy input reports INTO Gemini workspace (sandbox can't read outside)
-  cp "$GEMINI_REPORT" "${GEMINI_WORKSPACE}/own-report.md" 2>/dev/null || true
-  cp "$CLAUDE_REPORT" "${GEMINI_WORKSPACE}/claude-report.md" 2>/dev/null || true
-  cp "$CODEX_REPORT" "${GEMINI_WORKSPACE}/codex-report.md" 2>/dev/null || true
+  cp "$GEMINI_REPORT" "${GEMINI_REFINE_WORKSPACE}/own-report.md" 2>/dev/null || true
+  [[ "$PROVIDERS" == *claude* ]] && cp "$CLAUDE_REPORT" "${GEMINI_REFINE_WORKSPACE}/claude-report.md" 2>/dev/null || true
+  [[ "$PROVIDERS" == *codex* ]] && cp "$CODEX_REPORT" "${GEMINI_REFINE_WORKSPACE}/codex-report.md" 2>/dev/null || true
 
-  cat > "${GEMINI_WORKSPACE}/.gemini/settings.json" << GEMINI_SETTINGS_EOF
+  cat > "${GEMINI_REFINE_WORKSPACE}/.gemini/settings.json" << GEMINI_SETTINGS_EOF
 {
   "hooksConfig": {"enabled": true},
   "hooks": {
@@ -166,28 +192,33 @@ if [ -f "$GEMINI_REPORT" ] && [ -s "$GEMINI_REPORT" ]; then
 GEMINI_SETTINGS_EOF
 
   # Build prompt with LOCAL paths (relative to Gemini workspace)
+  GEMINI_FILES_SECTION="- Your original report (Gemini): own-report.md"
+  [[ "$PROVIDERS" == *claude* ]] && [ -f "$CLAUDE_REPORT" ] && GEMINI_FILES_SECTION="${GEMINI_FILES_SECTION}
+- Other report (Claude): claude-report.md"
+  [[ "$PROVIDERS" == *codex* ]] && [ -f "$CODEX_REPORT" ] && GEMINI_FILES_SECTION="${GEMINI_FILES_SECTION}
+- Other report (Codex): codex-report.md"
+  GEMINI_FILES_SECTION="${GEMINI_FILES_SECTION}
+- Write your REFINED report to: ${GEMINI_LOCAL_REFINED}"
+
   GEMINI_REFINE_PROMPT="${REFINEMENT_PROMPT}
 
 ## Research Topic
 ${TOPIC}
 
 ## Files
-- Your original report (Gemini): own-report.md
-- Other report (Claude): claude-report.md
-- Other report (Codex): codex-report.md
-- Write your REFINED report to: ${GEMINI_LOCAL_REFINED}
+${GEMINI_FILES_SECTION}
 
-Read all three reports, then write your refined report to ${GEMINI_LOCAL_REFINED}."
+Read all reports, then write your refined report to ${GEMINI_LOCAL_REFINED}."
 
-  cat > "${GEMINI_WORKSPACE}/GEMINI.md" << GEMINI_MD_EOF
+  cat > "${GEMINI_REFINE_WORKSPACE}/GEMINI.md" << GEMINI_MD_EOF
 ${REFINEMENT_PROMPT}
 GEMINI_MD_EOF
 
   log "Phase 2: Launching Gemini refinement agent"
 
   (
-    cd "$GEMINI_WORKSPACE"
-    RESEARCH_REPORT_PATH="${GEMINI_WORKSPACE}/${GEMINI_LOCAL_REFINED}" \
+    cd "$GEMINI_REFINE_WORKSPACE"
+    RESEARCH_REPORT_PATH="${GEMINI_REFINE_WORKSPACE}/${GEMINI_LOCAL_REFINED}" \
     RESEARCH_STATE_PATH="$GEMINI_STATE" \
     RESEARCH_MAX_ITERS="$MAX_ITERS" \
     RESEARCH_PROGRESS_LOG="$PROGRESS_LOG" \
@@ -201,9 +232,8 @@ GEMINI_MD_EOF
     log "Phase 2: Gemini refinement finished (exit $GEMINI_EXIT)"
   ) &
   GEMINI_PID=$!
-else
+elif [[ "$PROVIDERS" == *gemini* ]]; then
   log "Phase 2: Skipping Gemini refinement (no Phase 1 report)"
-  GEMINI_PID=""
 fi
 
 # ── Wait for all agents ──────────────────────────────────────────────────
@@ -220,8 +250,13 @@ for pid in "${PIDS_TO_WAIT[@]}"; do
 done
 
 # ── Report results ────────────────────────────────────────────────────────
+EXPECTED_REFINED=("$CLAUDE_REFINED")
+[[ "$PROVIDERS" == *codex* ]] && EXPECTED_REFINED+=("$CODEX_REFINED")
+[[ "$PROVIDERS" == *gemini* ]] && EXPECTED_REFINED+=("$GEMINI_REFINED")
+TOTAL=${#EXPECTED_REFINED[@]}
+
 REFINED_FOUND=0
-for f in "$CLAUDE_REFINED" "$CODEX_REFINED" "$GEMINI_REFINED"; do
+for f in "${EXPECTED_REFINED[@]}"; do
   if [ -f "$f" ] && [ -s "$f" ]; then
     REFINED_FOUND=$((REFINED_FOUND + 1))
     log "Phase 2: Refined report found: $(basename "$f") ($(wc -l < "$f") lines)"
@@ -238,4 +273,4 @@ for f in "$CLAUDE_REFINED" "$CODEX_REFINED" "$GEMINI_REFINED"; do
   fi
 done
 
-log "Phase 2: Complete (${REFINED_FOUND}/3 refined reports, ${FAILURES} failures)"
+log "Phase 2: Complete (${REFINED_FOUND}/${TOTAL} refined reports, ${FAILURES} failures)"

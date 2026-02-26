@@ -2,8 +2,8 @@
 # Deep Research Council — Orchestrator Stop Hook
 #
 # Phase state machine:
-#   research   → run 3 parallel research agents → refinement
-#   refinement → run 3 parallel refinement agents → synthesis
+#   research   → run parallel research agents → refinement (or synthesis in solo mode)
+#   refinement → run parallel refinement agents → synthesis
 #   synthesis  → check for final report → allow exit
 #
 # Fail-open: on any unexpected error, allow exit (never trap the user).
@@ -38,6 +38,8 @@ PHASE=$(parse_field "phase")
 RESEARCH_ID=$(parse_field "research_id")
 TEST_MODE=$(parse_field "test_mode")
 MAX_ITERS=$(parse_field "max_iterations")
+PROVIDERS=$(parse_field "providers")
+PROVIDERS="${PROVIDERS:-claude}"
 CLAUDE_MODEL=$(parse_field "claude_model")
 CODEX_MODEL=$(parse_field "codex_model")
 CODEX_REASONING=$(parse_field "codex_reasoning")
@@ -79,7 +81,7 @@ fi
 
 # ── Phase: research ──────────────────────────────────────────────────────
 run_research() {
-  log "Starting Phase 1: Initial Research"
+  log "Starting Phase 1: Initial Research (providers: ${PROVIDERS})"
 
   bash "${PLUGIN_ROOT}/scripts/run-research-phase.sh" \
     "$RESEARCH_ID" \
@@ -88,16 +90,17 @@ run_research() {
     "$CLAUDE_MODEL" \
     "$CODEX_MODEL" \
     "$CODEX_REASONING" \
-    "$GEMINI_MODEL"
+    "$GEMINI_MODEL" \
+    "$PROVIDERS"
 
   RESULT=$?
   log "Phase 1 finished (exit $RESULT)"
 
-  # Check if any reports were produced
+  # Check if any reports were produced (only check enabled providers)
   REPORTS_FOUND=0
-  for f in "${WORKSPACE}/claude-report.md" "${WORKSPACE}/codex-report.md" "${WORKSPACE}/gemini-report.md"; do
-    [ -f "$f" ] && [ -s "$f" ] && REPORTS_FOUND=$((REPORTS_FOUND + 1))
-  done
+  [ -f "${WORKSPACE}/claude-report.md" ] && [ -s "${WORKSPACE}/claude-report.md" ] && REPORTS_FOUND=$((REPORTS_FOUND + 1))
+  [[ "$PROVIDERS" == *codex* ]] && [ -f "${WORKSPACE}/codex-report.md" ] && [ -s "${WORKSPACE}/codex-report.md" ] && REPORTS_FOUND=$((REPORTS_FOUND + 1))
+  [[ "$PROVIDERS" == *gemini* ]] && [ -f "${WORKSPACE}/gemini-report.md" ] && [ -s "${WORKSPACE}/gemini-report.md" ] && REPORTS_FOUND=$((REPORTS_FOUND + 1))
 
   if [ "$REPORTS_FOUND" -eq 0 ]; then
     log "FATAL: No reports produced in Phase 1"
@@ -122,7 +125,7 @@ Review the logs and try again with /deep-research"
 
 # ── Phase: refinement ────────────────────────────────────────────────────
 run_refinement() {
-  log "Starting Phase 2: Cross-Pollination Refinement"
+  log "Starting Phase 2: Cross-Pollination Refinement (providers: ${PROVIDERS})"
 
   bash "${PLUGIN_ROOT}/scripts/run-refinement-phase.sh" \
     "$RESEARCH_ID" \
@@ -131,7 +134,8 @@ run_refinement() {
     "$CLAUDE_MODEL" \
     "$CODEX_MODEL" \
     "$CODEX_REASONING" \
-    "$GEMINI_MODEL"
+    "$GEMINI_MODEL" \
+    "$PROVIDERS"
 
   log "Phase 2 finished (exit $?)"
 
@@ -142,14 +146,23 @@ run_refinement() {
     sed -i 's/^phase: refinement$/phase: synthesis/' "$STATE_FILE"
   fi
 
-  # Build list of available refined reports and track which agents succeeded
+  # Build list of available refined reports (only for enabled providers)
   REPORT_LIST=""
   MISSING_LIST=""
-  AGENT_NAMES=("Claude" "Codex" "Gemini")
-  AGENT_FILES=("${WORKSPACE}/claude-refined.md" "${WORKSPACE}/codex-refined.md" "${WORKSPACE}/gemini-refined.md")
+  AGENT_NAMES=("Claude")
+  AGENT_FILES=("${WORKSPACE}/claude-refined.md")
+  if [[ "$PROVIDERS" == *codex* ]]; then
+    AGENT_NAMES+=("Codex")
+    AGENT_FILES+=("${WORKSPACE}/codex-refined.md")
+  fi
+  if [[ "$PROVIDERS" == *gemini* ]]; then
+    AGENT_NAMES+=("Gemini")
+    AGENT_FILES+=("${WORKSPACE}/gemini-refined.md")
+  fi
+  TOTAL=${#AGENT_NAMES[@]}
   AVAILABLE_COUNT=0
 
-  for i in 0 1 2; do
+  for i in $(seq 0 $((TOTAL - 1))); do
     f="${AGENT_FILES[$i]}"
     name="${AGENT_NAMES[$i]}"
     if [ -f "$f" ] && [ -s "$f" ]; then
@@ -170,7 +183,7 @@ NOTE: Not all agents produced reports. Missing:${MISSING_LIST}
 Your synthesis should note this reduced coverage in the Methodology section."
   fi
 
-  SYNTHESIS_PROMPT="Research and refinement phases are complete. ${AVAILABLE_COUNT} of 3 AI agents produced refined reports.
+  SYNTHESIS_PROMPT="Research and refinement phases are complete. ${AVAILABLE_COUNT} of ${TOTAL} AI agents produced refined reports.
 
 Topic: ${TOPIC}
 ${COVERAGE_NOTE}
@@ -184,7 +197,7 @@ Structure the synthesis as:
 3. **Areas of Consensus** — where agents agree, with combined supporting evidence
 4. **Areas of Disagreement** — where agents differed, with analysis of why and which view is better supported
 5. **Novel Insights** — unique findings that emerged from the cross-pollination refinement round
-6. **Open Questions** — what remains uncertain even after three independent investigations
+6. **Open Questions** — what remains uncertain even after ${TOTAL} independent investigations
 7. **Sources** — comprehensive, deduplicated list of all URLs and references from all reports
 8. **Methodology** — brief description of the multi-agent research process
 

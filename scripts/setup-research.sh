@@ -6,6 +6,7 @@ set -euo pipefail
 
 # ── Parse arguments ───────────────────────────────────────────────────────
 TEST_MODE=false
+PROVIDERS_ARG=""
 ARGS=()
 
 while [[ $# -gt 0 ]]; do
@@ -14,29 +15,39 @@ while [[ $# -gt 0 ]]; do
       TEST_MODE=true
       shift
       ;;
+    --providers)
+      PROVIDERS_ARG="$2"
+      shift 2
+      ;;
     --help|-h)
       cat << 'HELP'
-Usage: /deep-research [--test] <research topic>
+Usage: /deep-research [--test] [--providers LIST] <research topic>
 
-Launches deep research across Claude, Codex, and Gemini in parallel.
+Launches deep research across multiple AI agents in parallel.
 
 Phases:
-  1. Three agents independently research the topic (with iterative loops)
-  2. Each agent reads all 3 reports and refines with new avenues
+  1. Agents independently research the topic (with iterative loops)
+  2. Each agent reads all reports and refines with new avenues (cross-pollination)
   3. Main Claude synthesizes everything into a final report
 
 Options:
-  --test    Use cheap/fast models and 2 iterations (for testing the pipeline)
+  --test              Use cheap/fast models and 2 iterations (for testing)
+  --providers LIST    Comma-separated providers to use (default: auto-detect)
+                      Valid: claude, codex, gemini. Claude is always included.
+                      Example: --providers codex         (Claude + Codex)
+                      Example: --providers codex,gemini  (all three)
+                      If omitted, all providers with installed CLIs are used.
 
 Prerequisites:
-  - claude CLI (Claude Code)
-  - codex CLI (OpenAI Codex)
-  - gemini CLI (Google Gemini)
+  - claude CLI (Claude Code) — always required
+  - codex CLI (OpenAI Codex) — optional
+  - gemini CLI (Google Gemini) — optional
   - jq (JSON processor)
 
 Example:
   /deep-research How do transformer attention mechanisms scale with sequence length?
   /deep-research --test What is the history of the Python programming language?
+  /deep-research --providers codex --test What are the best practices for Rust error handling?
 HELP
       exit 0
       ;;
@@ -64,47 +75,75 @@ if [ -f ".claude/deep-research.local.md" ]; then
   exit 1
 fi
 
-# ── Check dependencies ───────────────────────────────────────────────────
-MISSING=()
+# ── Check required dependencies ──────────────────────────────────────────
+if ! command -v jq &>/dev/null; then
+  echo "Error: jq is required (brew install jq / apt install jq)"
+  exit 1
+fi
 
 if ! command -v claude &>/dev/null; then
-  MISSING+=("claude (Claude Code CLI — https://docs.anthropic.com/en/docs/claude-code)")
-fi
-if ! command -v codex &>/dev/null; then
-  MISSING+=("codex (OpenAI Codex CLI — npm install -g @openai/codex)")
-fi
-if ! command -v gemini &>/dev/null; then
-  MISSING+=("gemini (Google Gemini CLI — npm install -g @google/gemini-cli)")
-fi
-if ! command -v jq &>/dev/null; then
-  MISSING+=("jq (JSON processor — brew install jq)")
+  echo "Error: claude CLI is required (this plugin runs inside Claude Code)"
+  exit 1
 fi
 
-if [ ${#MISSING[@]} -gt 0 ]; then
-  echo "Error: Missing required CLI tools:"
-  echo ""
-  for dep in "${MISSING[@]}"; do
-    echo "  ✗ $dep"
+# ── Resolve providers ───────────────────────────────────────────────────
+if [ -n "$PROVIDERS_ARG" ]; then
+  # Explicit provider selection — validate each one
+  PROVIDERS="claude"
+  IFS=',' read -ra REQUESTED <<< "$PROVIDERS_ARG"
+  for p in "${REQUESTED[@]}"; do
+    p=$(echo "$p" | tr -d ' ')
+    case "$p" in
+      claude) ;; # always included
+      codex|gemini)
+        if ! command -v "$p" &>/dev/null; then
+          echo "Error: --providers specifies '$p' but the '$p' CLI is not installed."
+          exit 1
+        fi
+        PROVIDERS="${PROVIDERS},${p}"
+        ;;
+      *)
+        echo "Error: Unknown provider '$p'. Valid providers: claude, codex, gemini"
+        exit 1
+        ;;
+    esac
   done
-  echo ""
-  echo "Install the missing tools and try again."
-  exit 1
+else
+  # Auto-detect available providers
+  PROVIDERS="claude"
+  command -v codex &>/dev/null && PROVIDERS="${PROVIDERS},codex"
+  command -v gemini &>/dev/null && PROVIDERS="${PROVIDERS},gemini"
 fi
 
 # ── Verify CLI auth (best-effort checks) ─────────────────────────────────
 WARNINGS=()
 
-# Check Codex auth
-if ! codex --version &>/dev/null 2>&1; then
-  WARNINGS+=("codex may not be authenticated — run 'codex login' if research fails")
+if [[ "$PROVIDERS" == *codex* ]]; then
+  if ! codex --version &>/dev/null 2>&1; then
+    WARNINGS+=("codex may not be authenticated — run 'codex login' if research fails")
+  fi
 fi
 
-# Check Gemini auth
-if [ -z "${GEMINI_API_KEY:-}" ] && [ -z "${GOOGLE_API_KEY:-}" ]; then
-  # Check if OAuth is configured
-  if [ ! -f "${HOME}/.gemini/oauth_creds.json" ] && [ ! -f "${HOME}/.config/gemini/oauth_creds.json" ]; then
-    WARNINGS+=("gemini may not be authenticated — run 'gemini' once to set up auth, or set GEMINI_API_KEY")
+if [[ "$PROVIDERS" == *gemini* ]]; then
+  if [ -z "${GEMINI_API_KEY:-}" ] && [ -z "${GOOGLE_API_KEY:-}" ]; then
+    if [ ! -f "${HOME}/.gemini/oauth_creds.json" ] && [ ! -f "${HOME}/.config/gemini/oauth_creds.json" ]; then
+      WARNINGS+=("gemini may not be authenticated — run 'gemini' once to set up auth, or set GEMINI_API_KEY")
+    fi
   fi
+fi
+
+# ── Require at least 2 providers ──────────────────────────────────────────
+PROVIDER_COUNT=$(echo "$PROVIDERS" | tr ',' '\n' | wc -l)
+if [ "$PROVIDER_COUNT" -lt 2 ]; then
+  echo "Error: At least 2 providers are required for cross-pollination."
+  echo "Only found: ${PROVIDERS}"
+  echo ""
+  echo "Install at least one additional CLI:"
+  echo "  codex  — npm install -g @openai/codex"
+  echo "  gemini — npm install -g @google/gemini-cli"
+  echo ""
+  echo "Or specify providers explicitly: --providers codex,gemini"
+  exit 1
 fi
 
 if [ ${#WARNINGS[@]} -gt 0 ]; then
@@ -152,6 +191,7 @@ phase: research
 research_id: ${RESEARCH_ID}
 test_mode: ${TEST_MODE}
 max_iterations: ${MAX_ITERS}
+providers: ${PROVIDERS}
 claude_model: ${CLAUDE_MODEL}
 codex_model: ${CODEX_MODEL}
 codex_reasoning: ${CODEX_REASONING}
@@ -162,6 +202,14 @@ started_at: $(date -u +"%Y-%m-%dT%H:%M:%SZ")
 ${TOPIC}
 STATE_EOF
 
+# ── Determine council mode ───────────────────────────────────────────────
+PROVIDER_COUNT=$(echo "$PROVIDERS" | tr ',' '\n' | wc -l)
+if [ "$PROVIDER_COUNT" -eq 2 ]; then
+  COUNCIL_MODE="Dual-agent council"
+else
+  COUNCIL_MODE="Full council (3 agents)"
+fi
+
 # ── Report success ───────────────────────────────────────────────────────
 echo ""
 echo "═══════════════════════════════════════════════════════════════"
@@ -170,12 +218,13 @@ echo "════════════════════════�
 echo ""
 echo "  Research ID:  ${RESEARCH_ID}"
 echo "  Mode:         ${MODE_LABEL}"
+echo "  Council:      ${COUNCIL_MODE}"
 echo "  Topic:        ${TOPIC}"
 echo ""
 echo "  Agents:"
 echo "    Claude  →  ${CLAUDE_MODEL}"
-echo "    Codex   →  ${CODEX_MODEL} (reasoning: ${CODEX_REASONING})"
-echo "    Gemini  →  ${GEMINI_MODEL}"
+[[ "$PROVIDERS" == *codex* ]] && echo "    Codex   →  ${CODEX_MODEL} (reasoning: ${CODEX_REASONING})"
+[[ "$PROVIDERS" == *gemini* ]] && echo "    Gemini  →  ${GEMINI_MODEL}"
 echo ""
 echo "  Max iterations per agent: ${MAX_ITERS}"
 echo "  Workspace: ${WORKSPACE}/"
