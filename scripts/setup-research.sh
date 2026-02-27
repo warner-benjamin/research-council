@@ -16,6 +16,10 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     --providers)
+      if [[ $# -lt 2 ]] || [[ "$2" == --* ]] || [[ -z "$2" ]]; then
+        echo "Error: --providers requires a comma-separated value (codex, gemini, or codex,gemini)."
+        exit 1
+      fi
       PROVIDERS_ARG="$2"
       shift 2
       ;;
@@ -62,7 +66,7 @@ TOPIC="${ARGS[*]:-}"
 
 if [ -z "$TOPIC" ]; then
   echo "Error: No research topic provided."
-  echo "Usage: /deep-research [--test] <research topic>"
+  echo "Usage: /deep-research [--test] [--providers LIST] <research topic>"
   echo ""
   echo "Example: /deep-research How do LLMs handle long-context reasoning?"
   exit 1
@@ -100,7 +104,9 @@ if [ -n "$PROVIDERS_ARG" ]; then
           echo "Error: --providers specifies '$p' but the '$p' CLI is not installed."
           exit 1
         fi
-        PROVIDERS="${PROVIDERS},${p}"
+        if [[ ",${PROVIDERS}," != *",${p},"* ]]; then
+          PROVIDERS="${PROVIDERS},${p}"
+        fi
         ;;
       *)
         echo "Error: Unknown provider '$p'. Valid providers: claude, codex, gemini"

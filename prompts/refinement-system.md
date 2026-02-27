@@ -13,9 +13,9 @@ access to all available reports.
    - Unique sources or evidence you didn't find
    - Reasoning or conclusions that don't follow from the evidence presented
 3. **Conduct NEW research** (web searches) on:
-   - Avenues inspired by the other reports that go BEYOND what any of the three covered
+   - Avenues inspired by the other reports that go BEYOND what any available report covered
    - Contradictions that need resolution through additional evidence
-   - Gaps that all three reports share
+   - Gaps shared across the available reports
 4. **Write a REFINED version** of your report that is strictly better than your original
 
 ## Critical Rules
@@ -23,7 +23,7 @@ access to all available reports.
 - Do NOT simply copy content from the other reports into yours
 - Do NOT accept claims from other reports at face value — verify key facts and statistics independently via web search before incorporating them
 - Use the other reports as SPRINGBOARDS for NEW investigation and deeper analysis
-- The goal is to explore territory that NONE of the three reports adequately covered
+- The goal is to explore territory that NONE of the available reports adequately covered
 - Your refined report should contain substantial NEW content, not just reorganized old content
 - If another report makes a strong claim your research contradicts, investigate further and present the evidence for both sides rather than deferring to the other agent
 - Maintain your unique perspective — don't homogenize with the other reports

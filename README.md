@@ -1,6 +1,6 @@
 # Research Council
 
-A [Claude Code](https://docs.anthropic.com/en/docs/claude-code) plugin that orchestrates deep research across **three coding agents** — [Claude Code](https://docs.anthropic.com/en/docs/claude-code), [Codex CLI](https://github.com/openai/codex) (OpenAI), and [Gemini CLI](https://github.com/google-gemini/gemini-cli) (Google) — running in parallel with cross-pollination refinement and final synthesis.
+A [Claude Code](https://docs.anthropic.com/en/docs/claude-code) plugin that orchestrates deep research across **multiple coding agents** — [Claude Code](https://docs.anthropic.com/en/docs/claude-code) plus [Codex CLI](https://github.com/openai/codex) (OpenAI) and/or [Gemini CLI](https://github.com/google-gemini/gemini-cli) (Google) — running in parallel with cross-pollination refinement and final synthesis.
 
 ## How it Works
 
@@ -14,11 +14,13 @@ Each agent uses the **most powerful model** from its provider with **thinking/re
 
 The plugin runs a 3-phase pipeline:
 
-1. **Independent Research** — All three agents research the topic simultaneously, each iterating with web searches until they're satisfied with depth and coverage
-2. **Cross-Pollination Refinement** — Each agent reads all three reports and refines its own, using the others as springboards for *new* investigation (not copying)
+1. **Independent Research** — All active agents research the topic simultaneously, each iterating with web searches until they're satisfied with depth and coverage
+2. **Cross-Pollination Refinement** — Each agent reads the other available reports and refines its own, using them as springboards for *new* investigation (not copying)
 3. **Synthesis** — Claude reads all refined reports and produces a single final report organized by theme
 
-The key step is **cross-pollination**. Different AI providers have different training data, search behaviors, and analytical tendencies. When Agent A reads Agent B's report it provides an opportunity to discover angles it missed, contradictions to resolve, and gaps none of the research indpendently covered. This produces research that's substantially deeper than any single agent could achieve alone, or than simply merging three independent reports.
+The key step is **cross-pollination**. Different AI providers have different training data, search behaviors, and analytical tendencies. When Agent A reads Agent B's report it provides an opportunity to discover angles it missed, contradictions to resolve, and gaps none of the research indpendently covered. This produces research that's substantially deeper than any single agent could achieve alone, or than simply merging multiple independent reports.
+
+The diagram below shows the full 3-agent council mode:
 
 ```mermaid
 flowchart TD
@@ -40,9 +42,9 @@ flowchart TD
 
     subgraph Phase2["Phase 2 — Cross-Pollination Refinement"]
         direction LR
-        D1["Claude reads all 3, refines"]
-        D2["Codex reads all 3, refines"]
-        D3["Gemini reads all 3, refines"]
+        D1["Claude reads all active reports, refines"]
+        D2["Codex reads all active reports, refines"]
+        D3["Gemini reads all active reports, refines"]
     end
 
     D --> D1 & D2 & D3
@@ -63,7 +65,7 @@ flowchart TD
 
 ## Prerequisites
 
-You need all three coding CLIs installed and authenticated:
+You need Claude Code and jq, plus at least one additional provider CLI (Codex and/or Gemini):
 
 ### Claude Code
 ```bash
@@ -71,13 +73,13 @@ You need all three coding CLIs installed and authenticated:
 claude --version
 ```
 
-### Codex CLI (OpenAI)
+### Codex CLI (OpenAI, optional)
 ```bash
 npm install -g @openai/codex
 codex login
 ```
 
-### Gemini CLI (Google)
+### Gemini CLI (Google, optional)
 ```bash
 npm install -g @google/gemini-cli
 gemini  # Run once to set up authentication
@@ -130,6 +132,15 @@ claude --plugin-dir /path/to/research-council
 /deep-research --test What is the history of the Panama Canal?
 ```
 
+### Choose providers explicitly
+```
+# Claude + Codex
+/deep-research --providers codex Compare Rust and Go for high-throughput APIs
+
+# Claude + Codex + Gemini
+/deep-research --providers codex,gemini Compare Rust and Go for high-throughput APIs
+```
+
 ### Cancel an active session
 ```
 /cancel-research
@@ -151,11 +162,11 @@ Reports are saved to `research/<id>/`:
 research/20260222-143000-a1b2c3/
 ├── progress.log          # Live progress from all agents
 ├── claude-report.md      # Phase 1: Claude's initial research
-├── codex-report.md       # Phase 1: Codex's initial research
-├── gemini-report.md      # Phase 1: Gemini's initial research
+├── codex-report.md       # Phase 1: Codex's initial research (when enabled)
+├── gemini-report.md      # Phase 1: Gemini's initial research (when enabled)
 ├── claude-refined.md     # Phase 2: Claude's cross-pollinated refinement
-├── codex-refined.md      # Phase 2: Codex's cross-pollinated refinement
-├── gemini-refined.md     # Phase 2: Gemini's cross-pollinated refinement
+├── codex-refined.md      # Phase 2: Codex's cross-pollinated refinement (when enabled)
+├── gemini-refined.md     # Phase 2: Gemini's cross-pollinated refinement (when enabled)
 └── final-report.md       # Phase 3: Synthesized final report
 ```
 
@@ -192,7 +203,7 @@ Each agent signals completion by writing `<!-- RESEARCH_COMPLETE -->` at the end
 ## Troubleshooting
 
 ### "Missing required CLI tools"
-Install the missing tools listed in the error. All three CLIs (claude, codex, gemini) plus jq must be available on PATH.
+Install the missing tools listed in the error. `claude` and `jq` are required, plus at least one of `codex` or `gemini`.
 
 ### "codex may not be authenticated"
 Run `codex login` to authenticate with your OpenAI account.
@@ -218,9 +229,9 @@ Run `/cancel-research` first, or check if a previous session is still running.
 
 The plugin uses Claude Code's Stop hook for orchestration. When you run `/deep-research`, the command creates a state file and finishes. The Stop hook then takes over:
 
-1. Launches all 3 research agents as parallel child processes
+1. Launches all installed research agents as parallel child processes
 2. Waits for all to complete
-3. Launches all 3 refinement agents in parallel
+3. Launches all installed refinement agents in parallel
 4. Waits for all to complete
 5. Returns control to Claude with a synthesis prompt
 
